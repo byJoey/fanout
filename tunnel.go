@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -36,12 +37,10 @@ type Tunnel struct {
 	listener net.Listener
 	ovpn     *exec.Cmd
 	mu       sync.Mutex
-	// udevIdx 是本隧道创建过的 veth 两端 ifindex。删除 veth 时 systemd-udevd
-	// 不会清理 /run/udev/data/n<ifindex> 数据库文件（实测普通 veth 与 netns
-	// 内 veth 都一样），长期高频建删会把 /run tmpfs 的空间和 inode 耗尽，
-	// 之后 ip netns add 报 No space left on device，所有出口隧道创建失败。
-	// 这里记下来，teardown 时顺手清掉自己留下的残留。
-	udevIdx []int
+	// 停止出口时可能还在建 veth，创建、拆除和记录接口编号用同一把锁。
+	netnsMu      sync.Mutex
+	netnsStopped bool
+	udevIdx      []int
 	// swapped 是这条出口换节点时用过的 hostname，按时间先后排。
 	// 手动换节点要避开它们：只排除"当前这个"的话，连点两次就会在
 	// 两个节点之间来回跳（A 换成 B，B 再换回 A）。
@@ -53,6 +52,12 @@ type Tunnel struct {
 	// 两边对不上，那个入站就掉成了没人认领的孤儿。
 	// 这个字段跟着状态一起落盘，重启后照着它把入站接回来。
 	prevHost string
+}
+
+func (t *Tunnel) setStatus(status string) {
+	t.mu.Lock()
+	t.Status = status
+	t.mu.Unlock()
 }
 
 // prevHostOf 读"换节点未收尾"标记。
@@ -147,10 +152,15 @@ func runQuiet(name string, args ...string) {
 
 // setupNetns 建立 netns 与 veth 链路，并配好 NAT 与转发放行。
 func (t *Tunnel) setupNetns() error {
+	t.netnsMu.Lock()
+	defer t.netnsMu.Unlock()
+	if t.netnsStopped {
+		return fmt.Errorf("出口 %d 已停止", t.Slot)
+	}
 	ns, sub := t.nsName(), t.subnet()
 	veth, peer := t.vethNames()
 
-	t.teardownNetns()
+	cleanupUdevData(t.detachNetns())
 
 	if err := run("ip", "netns", "add", ns); err != nil {
 		return err
@@ -221,15 +231,29 @@ func ensureRuleInsert(table, chain string, spec ...string) {
 }
 
 func (t *Tunnel) teardownNetns() {
+	t.netnsMu.Lock()
+	if t.netnsStopped {
+		t.netnsMu.Unlock()
+		return
+	}
+	indices := t.detachNetns()
+	t.netnsMu.Unlock()
+	cleanupUdevData(indices)
+}
+
+// detachNetns 在 netnsMu 下移除网络资源，返回需要清理的 veth 编号。
+func (t *Tunnel) detachNetns() []int {
 	ns, sub := t.nsName(), t.subnet()
 	cidr := sub + ".0/30"
 	veth, _ := t.vethNames()
 	runQuiet("ip", "netns", "del", ns)
 	runQuiet("ip", "link", "del", veth)
-	t.cleanupUdevData()
 	runQuiet("iptables", "-w", "5", "-t", "nat", "-D", "POSTROUTING", "-s", cidr, "-j", "MASQUERADE")
 	runQuiet("iptables", "-w", "5", "-D", "FORWARD", "-s", cidr, "-j", "ACCEPT")
 	runQuiet("iptables", "-w", "5", "-D", "FORWARD", "-d", cidr, "-j", "ACCEPT")
+	indices := t.udevIdx
+	t.udevIdx = nil
+	return indices
 }
 
 // recordVethIdx 记录 veth 两端的内核 ifindex，供 teardown 时清理 udev 残留。
@@ -254,27 +278,41 @@ func (t *Tunnel) recordVethIdx(names ...string) {
 	})
 }
 
-// cleanupUdevData 删除这条隧道创建过的 veth 在 /run/udev/data 留下的
-// n<ifindex> 数据库文件。
-//
-// systemd-udevd 在 veth 接口删除后不会清理这些文件（实测普通 veth 与
-// netns 内 veth 都一样），而 fanout 每次建隧道/换节点/重连都会建删一对
-// veth。长期运行会把 /run tmpfs 的空间与 inode 耗尽：ip netns add 要在
-// /run/netns 下建文件并挂载，随即报 No space left on device，所有出口
-// 隧道创建失败，界面表现为"已换到第 x 个候选节点"后全部 failed。
-// 这里"谁制造谁清理"，不依赖 udevd 的行为。
-func (t *Tunnel) cleanupUdevData() {
-	if len(t.udevIdx) == 0 {
+// cleanupUdevData 清理已移除的 veth 留下的 udev 数据库文件，避免耗尽 /run。
+func cleanupUdevData(indices []int) {
+	if len(indices) == 0 {
 		return
 	}
-	// udevd 在 veth 删除事件处理时会重建 /run/udev/data/n<ifindex>：
-	// 实测删除后文件短暂消失，事件处理完（udevadm settle）又出现。
-	// 必须先等事件队列清空再删，否则删了会被它随后写回来。
-	runQuiet("udevadm", "settle", "--timeout=5")
-	for _, idx := range t.udevIdx {
-		_ = os.Remove(filepath.Join("/run/udev/data", fmt.Sprintf("n%d", idx)))
+	const dir = "/run/udev/data"
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return
 	}
-	t.udevIdx = nil
+	// udevd 处理删除事件时可能把残留文件写回来。
+	if err := run("udevadm", "settle", "--timeout=5"); err != nil {
+		log.Printf("等待 udev 处理 veth 删除事件失败: %v", err)
+		return
+	}
+	if err := inMainNetns(func() error {
+		links, err := net.Interfaces()
+		if err != nil {
+			return err
+		}
+		active := make(map[int]bool, len(links))
+		for _, link := range links {
+			active[link.Index] = true
+		}
+		for _, idx := range indices {
+			if active[idx] {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, fmt.Sprintf("n%d", idx))); err != nil && !os.IsNotExist(err) {
+				log.Printf("清理 veth %d 的 udev 数据失败: %v", idx, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		log.Printf("查询仍在使用的网卡失败: %v", err)
+	}
 }
 
 // startOpenVPN 在 netns 内拉起 openvpn，并等待 tun0 拿到地址。
@@ -348,7 +386,9 @@ func (t *Tunnel) serve() error {
 		if err != nil {
 			return fmt.Errorf("监听 %d 失败: %w", port, err)
 		}
+		t.mu.Lock()
 		t.Port = port
+		t.mu.Unlock()
 	}
 	t.listener = ln
 	dial := dialerInNetns(t.nsName())
@@ -397,7 +437,7 @@ func (t *Tunnel) probeExitIP() (string, error) {
 }
 
 // stop 停止这条隧道并清理它占用的所有资源。
-func (t *Tunnel) stop() {
+func (t *Tunnel) stop() []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.listener != nil {
@@ -408,6 +448,10 @@ func (t *Tunnel) stop() {
 		_ = t.ovpn.Process.Kill()
 		t.ovpn = nil
 	}
-	t.teardownNetns()
+	t.netnsMu.Lock()
+	defer t.netnsMu.Unlock()
+	t.netnsStopped = true
+	indices := t.detachNetns()
 	t.Status = "stopped"
+	return indices
 }

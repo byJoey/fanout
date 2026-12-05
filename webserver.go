@@ -99,7 +99,8 @@ func (s *webServer) applyWebSettings(next WebSettings) error {
 	}
 
 	webSettingsMu.Lock()
-	webSettingsCur = next
+	webSettingsCur.Port = next.Port
+	webSettingsCur.ListenAddr = next.ListenAddr
 	webSettingsMu.Unlock()
 	if err := saveWebSettings(); err != nil {
 		log.Printf("保存 Web 设置失败: %v", err)

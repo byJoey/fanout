@@ -147,7 +147,7 @@ func main() {
 	mux.HandleFunc("/api/panel/client/reset", apiClientReset(mgr))
 	mux.HandleFunc("/api/panel/mode", apiPanelMode(*workDir))
 	mux.HandleFunc("/api/sub", apiSub(mgr))
-	mux.HandleFunc("/api/sub/reset", apiSubReset)
+	mux.HandleFunc("/api/sub/reset", apiSubReset(mgr))
 	// 订阅本体走免登录（见 auth.go 的放行），口令在 handleSub 里验
 	mux.HandleFunc("/sub", handleSub(mgr))
 	// SOCKS5 出口订阅，跟节点链接订阅共用同一串口令
@@ -356,6 +356,12 @@ func apiSettings(auth *Auth, srv *webServer, mgr *Manager) http.HandlerFunc {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
 				return
 			}
+			if in.MaxSlots != nil {
+				if err := validateMaxSlots(*in.MaxSlots); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+					return
+				}
+			}
 
 			// 改口令
 			if in.Password != nil && *in.Password != "" {
@@ -371,8 +377,7 @@ func apiSettings(auth *Auth, srv *webServer, mgr *Manager) http.HandlerFunc {
 					return
 				}
 			}
-			// 改"只用家宽"。放在改端口之前：applyWebSettings 会整份覆盖设置，
-			// 顺序颠倒会把这个开关写回旧值。
+			// 改"只用家宽"。
 			if in.ResidentialOnly != nil {
 				if err := setResidentialOnly(*in.ResidentialOnly); err != nil {
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -382,15 +387,10 @@ func apiSettings(auth *Auth, srv *webServer, mgr *Manager) http.HandlerFunc {
 			// 改出口数上限：落盘 + 立即生效，不用重启。
 			// 已经在跑的出口不受影响，只是之后新建出口的上限跟着变。
 			if in.MaxSlots != nil {
-				if err := validateMaxSlots(*in.MaxSlots); err != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-					return
-				}
-				if err := setMaxSlots(*in.MaxSlots); err != nil {
+				if err := mgr.updateMaxSlots(*in.MaxSlots); err != nil {
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 					return
 				}
-				mgr.SetMaxSlots(*in.MaxSlots)
 			}
 			// 改端口 / 监听地址：合成一份新的 WebSettings 一起应用，避免绑两次
 			if in.Port != nil || in.ListenAddr != nil {

@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,9 +26,9 @@ func TestFetchNodesUsesDirectWhenHealthy(t *testing.T) {
 		fmt.Fprint(w, sampleNodeCSV("direct-node"))
 	}))
 	defer direct.Close()
-	mirrorHit := false
+	var mirrorHit atomic.Bool
 	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mirrorHit = true
+		mirrorHit.Store(true)
 		fmt.Fprint(w, sampleNodeCSV("mirror-node"))
 	}))
 	defer mirror.Close()
@@ -38,7 +41,7 @@ func TestFetchNodesUsesDirectWhenHealthy(t *testing.T) {
 	if nodes[0].HostName != "direct-node" {
 		t.Fatalf("拿到的不是直连结果: %s", nodes[0].HostName)
 	}
-	if mirrorHit {
+	if mirrorHit.Load() {
 		t.Fatal("直连成功时不应该请求反代")
 	}
 }
@@ -49,9 +52,11 @@ func TestFetchNodesFallsBackToMirror(t *testing.T) {
 		http.Error(w, "blocked", http.StatusForbidden)
 	}))
 	defer direct.Close()
-	gotKey := ""
 	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotKey = r.Header.Get("X-Fanout-Key")
+		if r.Header.Get("X-Fanout-Key") != "test-key" {
+			http.Error(w, "missing key", http.StatusUnauthorized)
+			return
+		}
 		fmt.Fprint(w, sampleNodeCSV("mirror-node"))
 	}))
 	defer mirror.Close()
@@ -64,9 +69,6 @@ func TestFetchNodesFallsBackToMirror(t *testing.T) {
 	}
 	if nodes[0].HostName != "mirror-node" {
 		t.Fatalf("没走反代: %s", nodes[0].HostName)
-	}
-	if gotKey != "test-key" {
-		t.Fatalf("反代请求没带密钥: %q", gotKey)
 	}
 }
 
@@ -91,15 +93,19 @@ func TestFetchNodesFallsBackOnGarbageBody(t *testing.T) {
 	}
 }
 
-// 反代被显式关掉时，直连失败就直接报错。
-func TestFetchNodesMirrorDisabled(t *testing.T) {
+// 未配置镜像时，直连失败只返回上游请求的错误。
+func TestFetchNodesHasNoDefaultMirror(t *testing.T) {
 	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "blocked", http.StatusForbidden)
 	}))
 	defer direct.Close()
 
 	t.Setenv("FANOUT_VPNGATE_MIRROR", "")
-	if _, err := fetchNodesWith(direct.URL, 5*time.Second); err == nil {
-		t.Fatal("关掉反代后应该直接失败")
+	if err := os.Unsetenv("FANOUT_VPNGATE_MIRROR"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetchNodesWith(direct.URL, time.Second); err == nil ||
+		!strings.Contains(err.Error(), "403") || strings.Contains(err.Error(), "反代") {
+		t.Fatalf("未配置镜像时应直接返回直连错误: %v", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -62,6 +63,7 @@ func TestSetMaxSlotsPersists(t *testing.T) {
 
 // 调大上限之后就能再建出口，不用重启。
 func TestSetMaxSlotsLetsMoreTunnelsStart(t *testing.T) {
+	useSettings(t)
 	m := NewManager(2, t.TempDir())
 	m.tunnels[1] = &Tunnel{Slot: 1, Status: "up"}
 	m.tunnels[2] = &Tunnel{Slot: 2, Status: "up"}
@@ -70,7 +72,9 @@ func TestSetMaxSlotsLetsMoreTunnelsStart(t *testing.T) {
 		t.Fatal("两个槽位占满时应当报错")
 	}
 
-	m.SetMaxSlots(3)
+	if err := m.updateMaxSlots(3); err != nil {
+		t.Fatal(err)
+	}
 	if got := m.MaxSlots(); got != 3 {
 		t.Fatalf("上限没生效: %d", got)
 	}
@@ -80,6 +84,37 @@ func TestSetMaxSlotsLetsMoreTunnelsStart(t *testing.T) {
 	}
 	if slot != 3 {
 		t.Fatalf("应当分到 3 号槽位，实际 %d", slot)
+	}
+}
+
+func TestLowerMaxSlotsCountsRunningTunnels(t *testing.T) {
+	useSettings(t)
+	m := NewManager(5, t.TempDir())
+	m.tunnels[4] = &Tunnel{Slot: 4, Status: "up"}
+	m.tunnels[5] = &Tunnel{Slot: 5, Status: "up"}
+	if err := m.updateMaxSlots(2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.freeSlot(); err == nil {
+		t.Fatal("高编号出口也须计入上限")
+	}
+	delete(m.tunnels, 4)
+	if slot, err := m.freeSlot(); err != nil || slot != 1 {
+		t.Fatalf("停止一个出口后应可分配槽位 1，实际 %d，错误 %v", slot, err)
+	}
+}
+
+func TestMaxSlotsUnchangedWhenWriteFails(t *testing.T) {
+	useSettings(t)
+	m := NewManager(20, t.TempDir())
+	if err := os.Mkdir(webSettingsPath+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.updateMaxSlots(30); err == nil {
+		t.Fatal("写入失败应返回错误")
+	}
+	if m.MaxSlots() != 20 || getWebSettings().MaxSlots != 0 {
+		t.Fatal("写入失败后不应更新当前设置或运行时上限")
 	}
 }
 

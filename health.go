@@ -69,7 +69,7 @@ func (m *Manager) tunnelHealthy(t *Tunnel) bool {
 // 改过 t.Node（比如手动换节点），就要把改之前的名字传进来，
 // 否则 rebind 找不到旧绑定，入站会掉成孤儿。
 func (m *Manager) reconnect(t *Tunnel, oldHost string) {
-	t.Status = "starting"
+	t.setStatus("starting")
 	t.Err = "正在换节点重连"
 	t.ExitIP = ""
 

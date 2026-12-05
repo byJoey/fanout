@@ -47,15 +47,20 @@ func validateMaxSlots(n int) error {
 	return nil
 }
 
-// setMaxSlots 改出口数上限并落盘。改完不用重启，调用方负责让 Manager 生效。
+// setMaxSlots 落盘成功后才更新当前设置。
 func setMaxSlots(n int) error {
 	if err := validateMaxSlots(n); err != nil {
 		return err
 	}
 	webSettingsMu.Lock()
-	webSettingsCur.MaxSlots = n
-	webSettingsMu.Unlock()
-	return saveWebSettings()
+	defer webSettingsMu.Unlock()
+	next := webSettingsCur
+	next.MaxSlots = n
+	if err := writeWebSettings(next); err != nil {
+		return err
+	}
+	webSettingsCur = next
+	return nil
 }
 
 // readStoredMaxSlots 从 settings.json 里读出存过的出口数上限，没存过返回 0。
@@ -162,9 +167,14 @@ func getWebSettings() WebSettings {
 }
 
 func saveWebSettings() error {
-	webSettingsMu.RLock()
-	blob, err := json.MarshalIndent(webSettingsCur, "", "  ")
-	webSettingsMu.RUnlock()
+	webSettingsMu.Lock()
+	defer webSettingsMu.Unlock()
+	return writeWebSettings(webSettingsCur)
+}
+
+// writeWebSettings 由持有 webSettingsMu 写锁的调用方执行。
+func writeWebSettings(next WebSettings) error {
+	blob, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
 	}

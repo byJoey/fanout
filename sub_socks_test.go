@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -142,11 +144,47 @@ func TestHandleSocksSubClashTarget(t *testing.T) {
 	handleSocksSub(m)(rec, httptest.NewRequest(http.MethodGet,
 		"/socks?token="+tok+"&host=9.9.9.9&target=clash", nil))
 	body := rec.Body.String()
-	for _, want := range []string{"proxies:", "proxy-groups:", "rules:", "type: socks5",
+	for _, want := range []string{"proxies:", "proxy-groups:", "rules:\n  - \"MATCH,出口\"", "type: socks5",
 		"server: \"9.9.9.9\"", "port: 23011", "username: \"foJPuser\"", "password: \"pass-JP\""} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("Clash 配置少了 %q:\n%s", want, body)
 		}
+	}
+}
+
+func TestSocksSubURIPreservesCredentialsAndIPv6(t *testing.T) {
+	entry := socksSubEntry{Host: "2001:db8::1", Port: 23011, User: "u#1", Pass: "p?%"}
+	raw := socksSubURI(entry, "日本")
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, _ := u.User.Password()
+	if u.Hostname() != entry.Host || u.Port() != "23011" ||
+		u.User.Username() != entry.User || pass != entry.Pass || u.Fragment != "日本" {
+		t.Fatalf("链接解析后得到错误字段: %s", raw)
+	}
+}
+
+func TestResetSubscriptionKeepsSocksCount(t *testing.T) {
+	useSettings(t)
+	m := NewManager(20, t.TempDir())
+	m.tunnels[1] = socksSubTunnel(1, 23011, "Japan", "JP", "1.2.3.243")
+	oldToken, err := subToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	apiSubReset(m)(rec, httptest.NewRequest(http.MethodPost, "/api/sub/reset", nil))
+	var info struct {
+		Token string `json:"token"`
+		Count int    `json:"socks_count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || info.Count != 1 || info.Token == "" || info.Token == oldToken {
+		t.Fatalf("重置口令后的订阅信息错误，状态 %d，出口数 %d", rec.Code, info.Count)
 	}
 }
 

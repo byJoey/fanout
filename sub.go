@@ -78,34 +78,34 @@ func apiSub(m *Manager) http.HandlerFunc {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"token":       tok,
-			"path":        subPath(tok),
-			"url":         subFullURL(r, tok),
-			"socks_path":  socksPath(tok),
-			"socks_url":   socksFullURL(r, tok),
-			"socks_count": len(socksSubEntries(m, publicHost(r))),
-		})
+		writeSubInfo(w, r, m, tok)
 	}
 }
 
 // apiSubReset 换一串新口令，旧订阅地址立刻作废。
-func apiSubReset(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "只接受 POST"})
-		return
+func apiSubReset(m *Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "只接受 POST"})
+			return
+		}
+		tok, err := resetSubToken()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeSubInfo(w, r, m, tok)
 	}
-	tok, err := resetSubToken()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
+}
+
+func writeSubInfo(w http.ResponseWriter, r *http.Request, m *Manager, tok string) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"token":      tok,
-		"path":       subPath(tok),
-		"url":        subFullURL(r, tok),
-		"socks_path": socksPath(tok),
-		"socks_url":  socksFullURL(r, tok),
+		"token":       tok,
+		"path":        subPath(tok),
+		"url":         subFullURL(r, tok),
+		"socks_path":  socksPath(tok),
+		"socks_url":   socksFullURL(r, tok),
+		"socks_count": len(socksSubEntries(m, "")),
 	})
 }
 

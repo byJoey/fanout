@@ -24,7 +24,7 @@ import (
 
 // socksSubEntry 是订阅里的一个出口条目。
 type socksSubEntry struct {
-	Name string // 给人看的名字，国家 + 出口 IP 末段
+	Name string // 国家和 VPN Gate 节点名
 	Host string // 母机地址（客户端真正能连上的那个）
 	Port int    // 母机上的 SOCKS5 端口
 	User string // SOCKS5 用户名
@@ -39,14 +39,16 @@ func socksSubEntries(m *Manager, host string) []socksSubEntry {
 	tunnels := m.Tunnels()
 	out := make([]socksSubEntry, 0, len(tunnels))
 	for _, t := range tunnels {
-		if t.Status != "up" {
+		t.mu.Lock()
+		status, node, port, cred := t.Status, t.Node, t.Port, t.Cred
+		t.mu.Unlock()
+		if status != "up" {
 			continue
 		}
-		cred := t.credential()
 		out = append(out, socksSubEntry{
-			Name: socksEntryName(t),
+			Name: socksEntryName(node),
 			Host: host,
-			Port: t.Port,
+			Port: port,
 			User: cred.User,
 			Pass: cred.Pass,
 		})
@@ -59,13 +61,13 @@ func socksSubEntries(m *Manager, host string) []socksSubEntry {
 // 跟面板上那一行保持一致："🇺🇸 美国 · vpn584855640"——
 // 国旗加国家，后面跟上 VPN Gate 的节点主机名。节点名能对上节点，
 // 换个节点别名跟着变，一眼能看出这条出口现在走的是哪个节点。
-func socksEntryName(t *Tunnel) string {
-	label := nodeLabel(t.Node)
-	host := strings.TrimSpace(t.Node.HostName)
+func socksEntryName(node Node) string {
+	label := nodeLabel(node)
+	host := strings.TrimSpace(node.HostName)
 	if label == "" {
-		label = host
+		return host
 	}
-	if label == "" || host == "" {
+	if host == "" {
 		return label
 	}
 	return label + " · " + host
@@ -170,7 +172,7 @@ func handleSocksSub(m *Manager) http.HandlerFunc {
 
 // encodeSocksSub 把出口列表转成订阅正文。
 //
-// base64 是各家客户端的通用吃法：整份文本一次编码，不是逐行。
+// base64 一次编码整份文本。
 func encodeSocksSub(entries []socksSubEntry, target string) string {
 	if target == "clash" {
 		return encodeClashSocks(entries)
@@ -202,10 +204,9 @@ func socksSubURI(e socksSubEntry, name string) string {
 
 // socksSubEscape 转义别名里会破坏解析的字符。
 //
-// 只动三个：空格（客户端可能按空白切）、#（会被当成片段分隔符）、%（避免歧义）。
-// 国旗 emoji 和中文原样留着，客户端不解码也能正常显示；解码的话也不受影响。
+// 转义分隔符和换行，保证一个出口只占一行，国旗和中文保留原样。
 func socksSubEscape(name string) string {
-	return strings.NewReplacer("%", "%25", " ", "%20", "#", "%23").Replace(name)
+	return strings.NewReplacer("%", "%25", " ", "%20", "#", "%23", "\r", "%0D", "\n", "%0A", "\t", "%09").Replace(name)
 }
 
 // encodeClashSocks 出 Clash / Mihomo 的 YAML 配置。
@@ -213,6 +214,7 @@ func socksSubEscape(name string) string {
 // 只出 proxies 段是不够的：Clash 系客户端要读到 proxy-groups 和 rules
 // 才肯用这份配置，所以这里给一份能直接用的最小配置。
 func encodeClashSocks(entries []socksSubEntry) string {
+	const group = "出口"
 	names := socksSubNames(entries)
 
 	var b strings.Builder
@@ -235,14 +237,14 @@ func encodeClashSocks(entries []socksSubEntry) string {
 	}
 
 	b.WriteString("proxy-groups:\n")
-	b.WriteString("  - name: " + yamlQuote("出口") + "\n")
+	b.WriteString("  - name: " + yamlQuote(group) + "\n")
 	b.WriteString("    type: select\n")
 	b.WriteString("    proxies:\n")
 	for _, n := range names {
 		b.WriteString("      - " + yamlQuote(n) + "\n")
 	}
 	b.WriteString("rules:\n")
-	b.WriteString("  - MATCH," + yamlQuote("出口") + "\n")
+	b.WriteString("  - " + yamlQuote("MATCH,"+group) + "\n")
 	return b.String()
 }
 
@@ -251,6 +253,5 @@ func encodeClashSocks(entries []socksSubEntry) string {
 // 名字里有国旗 emoji、中文、冒号（端口号那种），不加引号会被 YAML 误读，
 // 所以统一加双引号并转义里面的引号和反斜杠。
 func yamlQuote(s string) string {
-	r := strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
-	return "\"" + r.Replace(s) + "\""
+	return strconv.Quote(s)
 }

@@ -491,7 +491,7 @@ textarea:focus{outline:none;border-color:var(--accent)}
 
       <label class="f" style="margin-top:16px"><span>最多出口数</span>
         <input id="setMax" type="text" inputmode="numeric" spellcheck="false"></label>
-      <div class="hint">同时能跑多少条隧道。每条约占 10 MB 内存，改完立即生效，不用重启。</div>
+      <div class="hint">可设为 1 到 200，保存后立即生效。已经运行的出口会继续运行。</div>
 
       <div class="setrow">
         <label class="f" style="margin:0"><span>监听端口</span>
@@ -1375,6 +1375,13 @@ function nextURL(port, listen, path){
 }
 
 $('#setSave').onclick = async e => {
+  const maxText = $('#setMax').value.trim();
+  const maxSlots = Number(maxText);
+  const maxChanged = !curSettings || maxText !== String(curSettings.max_slots);
+  if(maxChanged && (!/^\d+$/.test(maxText) || maxSlots < 1 || maxSlots > 200)){
+    toast('最多出口数须填 1 到 200 的整数', true);
+    return;
+  }
   e.target.disabled = true;
   const body = {};
   const pw = $('#setPw').value.trim();
@@ -1384,8 +1391,7 @@ $('#setSave').onclick = async e => {
   if(port) body.port = port;
   body.listen_addr = $('#setListen').value;
   body.residential_only = $('#setResi').checked;
-  const mx = parseInt($('#setMax').value.trim(), 10);
-  if(mx) body.max_slots = mx;
+  if(maxChanged) body.max_slots = maxSlots;
 
   const portChanged = curSettings && (port !== curSettings.port
     || body.listen_addr !== (curSettings.listen_addr || '0.0.0.0'));

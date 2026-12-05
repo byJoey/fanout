@@ -62,12 +62,14 @@ func (m *Manager) Tunnels() []*Tunnel {
 
 // freeSlot 找一个未占用的槽位。槽位同时决定端口与网段。
 func (m *Manager) freeSlot() (int, error) {
-	for i := 1; i <= m.maxSlots; i++ {
-		if _, used := m.tunnels[i]; !used {
-			return i, nil
-		}
+	if len(m.tunnels) >= m.maxSlots {
+		return 0, fmt.Errorf("槽位已满（上限 %d），可在设置里调大，或者先停几个出口", m.maxSlots)
 	}
-	return 0, fmt.Errorf("槽位已满（上限 %d），可在设置里调大，或者先停几个出口", m.maxSlots)
+	slot := 1
+	for m.tunnels[slot] != nil {
+		slot++
+	}
+	return slot, nil
 }
 
 // MaxSlots 返回当前生效的出口数上限。
@@ -77,13 +79,15 @@ func (m *Manager) MaxSlots() int {
 	return m.maxSlots
 }
 
-// SetMaxSlots 改出口数上限，立即生效，不用重启。
-//
-// 已经在跑的出口不受影响：它们的槽位号还在，只是之后新建出口的上限跟着变。
-func (m *Manager) SetMaxSlots(n int) {
+// updateMaxSlots 先落盘再生效，两个设置请求并发时也按同一个顺序完成。
+func (m *Manager) updateMaxSlots(n int) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := setMaxSlots(n); err != nil {
+		return err
+	}
 	m.maxSlots = n
-	m.mu.Unlock()
+	return nil
 }
 
 // Start 为指定节点开一条隧道，返回分配到的本地端口。
@@ -157,14 +161,14 @@ func (m *Manager) bringUpPersist(t *Tunnel, notify bool, persist bool) {
 			if persist {
 				return
 			}
-			t.Status = "failed"
+			t.setStatus("failed")
 			if serr := m.saveState(); serr != nil {
 				log.Printf("保存状态失败: %v", serr)
 			}
 			return
 		}
 
-		t.Status = "starting"
+		t.setStatus("starting")
 		t.Err = fmt.Sprintf("暂无可用节点，%.0f 秒后重试", backoff.Seconds())
 		log.Printf("隧道 %d 一轮候选均失败，%.0f 秒后刷新节点重试", t.Slot, backoff.Seconds())
 		time.Sleep(backoff)
@@ -196,15 +200,17 @@ func (m *Manager) tryCandidates(t *Tunnel, notify bool) bool {
 		if i > 0 && m.nodeInUse(node.HostName, t.Slot) {
 			continue
 		}
+		t.mu.Lock()
 		t.Node = node
 		t.Status = "starting"
+		t.mu.Unlock()
 		if i > 0 {
 			t.Err = fmt.Sprintf("已换到第 %d 个候选节点", i+1)
 		}
 
 		err := m.tryNode(t)
 		if err == nil {
-			t.Status = "up"
+			t.setStatus("up")
 			t.Err = ""
 			if serr := m.saveState(); serr != nil {
 				log.Printf("保存状态失败: %v", serr)
@@ -312,7 +318,7 @@ func (m *Manager) Stop(slot int) error {
 	if !ok {
 		return fmt.Errorf("槽位 %d 没有运行中的隧道", slot)
 	}
-	t.stop()
+	cleanupUdevData(t.stop())
 	if err := m.saveState(); err != nil {
 		log.Printf("保存状态失败: %v", err)
 	}
@@ -344,7 +350,9 @@ func (m *Manager) Swap(slot int) error {
 		return err
 	}
 	oldHost := t.Node.HostName
+	t.mu.Lock()
 	t.Node = node
+	t.mu.Unlock()
 	m.reconnect(t, oldHost)
 	return nil
 }
@@ -462,9 +470,12 @@ func (m *Manager) syncCred(t *Tunnel) {
 
 // Shutdown 停掉运行态但保留状态文件，让下次启动能恢复同样的隧道。
 func (m *Manager) Shutdown() {
+	var udevIndices []int
 	for _, t := range m.Tunnels() {
-		t.stop()
+		udevIndices = append(udevIndices, t.stop()...)
 	}
+	// udev 的队列是全局的，关停时等一次就能清理所有出口。
+	cleanupUdevData(udevIndices)
 }
 
 // prepareHost 打开转发开关。netns 出网依赖它。
