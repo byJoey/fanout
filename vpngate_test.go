@@ -109,3 +109,22 @@ func TestFetchNodesHasNoDefaultMirror(t *testing.T) {
 		t.Fatalf("未配置镜像时应直接返回直连错误: %v", err)
 	}
 }
+
+// VPN Gate 列表里个别节点的 Message 字段带裸双引号（DNC 节点：
+// We recommend connectiong using "vpngate.dnc.ne.jp"），严格模式的
+// CSV 解析会让整个列表作废。回归：这类行不应拖垮全部节点。
+func TestParseNodeCSVAllowsBareQuotes(t *testing.T) {
+	cfg := base64.StdEncoding.EncodeToString([]byte("client\nremote 1.2.3.4 443\n"))
+	body := "*vpn_servers\n" +
+		"#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,NumVpnSessions,Uptime,TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64\n" +
+		fmt.Sprintf("good-node,1.2.3.4,100,20,10000000,Japan,JP,3,1,1,1,2,op,,%s\n", cfg) +
+		fmt.Sprintf("2i6,103.152.178.63,1006926,20,33552929,Japan,JP,137,288650110,5553750,538976172775774,2weeks,DNC,We recommend connectiong using \"vpngate.dnc.ne.jp\",%s\n", cfg) +
+		"*\n"
+	nodes, err := parseNodeCSV(body)
+	if err != nil {
+		t.Fatalf("带裸双引号的行不应让解析失败: %v", err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("应解析出 2 个节点，实际 %d 个", len(nodes))
+	}
+}
