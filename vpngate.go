@@ -125,6 +125,11 @@ func parseNodeCSV(body string) ([]Node, error) {
 
 	r := csv.NewReader(strings.NewReader(strings.Join(kept, "\n")))
 	r.FieldsPerRecord = -1
+	// VPN Gate 的 Message 字段偶尔带裸双引号（例如 DNC 节点的
+	// We recommend connectiong using "vpngate.dnc.ne.jp"），严格模式会
+	// 让整个列表解析失败、一个节点都拿不到。Message 本来就不参与解析，
+	// 用宽松模式容忍它。
+	r.LazyQuotes = true
 	records, err := r.ReadAll()
 	if err != nil {
 		return nil, fmt.Errorf("解析节点 CSV 失败: %w", err)
