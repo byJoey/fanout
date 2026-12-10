@@ -386,27 +386,41 @@ func (m *Manager) StopAll() {
 	}
 }
 
-// SetCred 改一条出口的 SOCKS5 凭据。cred 两个字段都为空表示随机重置。
+// SetCred 改一条出口的 SOCKS5 凭据。
+// noAuth 为真表示把这条出口切成免验证（需要总开关已开）；
+// 否则 cred 两个字段都为空表示随机重置。
 //
 // 改完要通知后端：本机 Xray 的 socks 出站里带着这套凭据，
-// 不同步的话面板侧的节点会立刻连不上自己的出口。
-func (m *Manager) SetCred(slot int, cred SocksCred) (SocksCred, error) {
+	// 不同步的话面板侧的节点会立刻连不上自己的出口。
+	func (m *Manager) SetCred(slot int, cred SocksCred, noAuth bool) (SocksCred, error) {
 	m.mu.RLock()
 	t, ok := m.tunnels[slot]
 	m.mu.RUnlock()
 	if !ok {
 		return SocksCred{}, fmt.Errorf("槽位 %d 没有运行中的隧道", slot)
 	}
-
-	if cred.User == "" && cred.Pass == "" {
-		gen, err := newSocksCred()
-		if err != nil {
+		
+	switch {
+	case noAuth:
+		if !allowNoAuth() {
+			return SocksCred{}, errNoAuthDisabled
+		}
+		cred = SocksCred{}
+	default:
+		if cred.User == "" && cred.Pass == "" {
+			gen, err := newSocksCred()
+			if err != nil {
+				return SocksCred{}, err
+			}
+			cred = gen
+		}
+				if err := validateCred(cred); err != nil {
 			return SocksCred{}, err
 		}
-		cred = gen
-	}
-	if err := validateCred(cred); err != nil {
-		return SocksCred{}, err
+		// 用户名是单端口模式的路由键，撞名会让分流变成掷骰子
+		if m.userTaken(cred.User, slot) {
+			return SocksCred{}, fmt.Errorf("用户名 %s 已被别的出口占用", cred.User)
+		}
 	}
 
 	t.setCredential(cred)

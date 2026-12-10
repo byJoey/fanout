@@ -106,6 +106,11 @@ func main() {
 		go mgr.ReconcileOutbounds()
 	}
 
+	// 单端口模式：设置里开着就把网关端口起起来
+	if err := gateway.apply(mgr, socksMode(), gatewayPort()); err != nil {
+		log.Printf("单端口模式启动失败: %v", err)
+	}
+
 	go mgr.WatchHealth()
 
 	stop := make(chan os.Signal, 1)
@@ -127,6 +132,7 @@ func main() {
 	mux.HandleFunc("/api/stop", apiStop(mgr))
 	mux.HandleFunc("/api/swap", apiSwap(mgr))
 	mux.HandleFunc("/api/cred", apiCred(mgr))
+	mux.HandleFunc("/api/port", apiPort(mgr))
 	mux.HandleFunc("/api/refresh", apiRefresh(mgr))
 	mux.HandleFunc("/api/regions", apiRegions(mgr))
 	mux.HandleFunc("/api/provision", apiProvision(mgr))
@@ -323,10 +329,11 @@ func apiCred(m *Manager) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "slot 参数无效"})
 			return
 		}
+				noAuth := q.Get("noauth") == "1" || q.Get("noauth") == "true"
 		cred, err := m.SetCred(slot, SocksCred{
 			User: strings.TrimSpace(q.Get("user")),
 			Pass: strings.TrimSpace(q.Get("pass")),
-		})
+		}, noAuth)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -346,8 +353,9 @@ func apiSettings(auth *Auth, srv *webServer, mgr *Manager) http.HandlerFunc {
 		BasePath        *string `json:"base_path"`        // 提供即改访问路径（空串=去掉前缀）
 		Port            *int    `json:"port"`             // 提供即改监听端口
 		ListenAddr      *string `json:"listen_addr"`      // 提供即改监听地址
-		ResidentialOnly *bool   `json:"residential_only"` // 提供即改"只用家宽"
+				ResidentialOnly *bool   `json:"residential_only"` // 提供即改"只用家宽"
 		MaxSlots        *int    `json:"max_slots"`        // 提供即改出口数上限
+		SocksSettingsReq                                 // SOCKS5 出口相关的开关，字段平铺在同一层
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -393,6 +401,11 @@ func apiSettings(auth *Auth, srv *webServer, mgr *Manager) http.HandlerFunc {
 				}
 			}
 			// 改端口 / 监听地址：合成一份新的 WebSettings 一起应用，避免绑两次
+						// 改 SOCKS5 出口相关开关
+			if err := in.SocksSettingsReq.apply(mgr); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
 			if in.Port != nil || in.ListenAddr != nil {
 				next := getWebSettings()
 				if in.Port != nil {
@@ -413,15 +426,19 @@ func apiSettings(auth *Auth, srv *webServer, mgr *Manager) http.HandlerFunc {
 		if listen == "" {
 			listen = "0.0.0.0"
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+						out := map[string]any{
 			"base_path":        currentBasePath(),
 			"port":             cfg.Port,
 			"listen_addr":      listen,
 			"has_password":     true,
 			"residential_only": cfg.residentialOnly(),
-			"max_slots":        mgr.MaxSlots(),
+						"max_slots":        mgr.MaxSlots(),
 			"version":          version,
-		})
+		}
+		for k, v := range socksSettingsJSON() {
+			out[k] = v
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
 }
 
@@ -460,8 +477,15 @@ func apiUpdateApply(w http.ResponseWriter, r *http.Request) {
 
 // apiExits 返回主界面需要的一切：出口以及挂在它上面的入站。
 func apiExits(m *Manager) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, m.ExitsOf())
+			return func(w http.ResponseWriter, r *http.Request) {
+		v := m.ExitsOf()
+		host := socksLinkHost(r)
+		// 开了"网址作为连接 IP"就让前端拿请求里的主机名，内网机器才连得上。
+		if h := requestHost(r); h != "" && hostFromURL() {
+			v.PublicIP = h
+		}
+		v.fillSocksURLs(host)
+		writeJSON(w, http.StatusOK, v)
 	}
 }
 
@@ -686,21 +710,8 @@ func apiXUIDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
-// publicHost 决定分享链接里的连接地址。母机公网 IPv4 才是客户端真正能连上
-// 的地址，所以优先用它；探测不到（比如纯内网）再退回访问 fanout 时用的主机名。
-func publicHost(r *http.Request) string {
-	if ip := hostPublicIP(); ip != "" {
-		return ip
-	}
-	host := r.Host
-	if i := strings.LastIndex(host, ":"); i > 0 {
-		host = host[:i]
-	}
-	if host == "" || host == "127.0.0.1" || host == "localhost" {
-		return "<服务器IP>"
-	}
-	return host
-}
+// publicHost 决定分享链接里的连接地址，优先级见 resolveSocksHost。
+func publicHost(r *http.Request) string { return resolveSocksHost(r) }
 
 // apiXUILinks 批量导出多个入站的分享链接。
 func apiXUILinks(w http.ResponseWriter, r *http.Request) {
