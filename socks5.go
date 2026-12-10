@@ -1,8 +1,7 @@
 package main
 
 import (
-	"bytes"
-	"crypto/subtle"
+		"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -46,6 +45,12 @@ func serveSocks(client net.Conn, cred *SocksCred, dial func(network, addr string
 		return
 	}
 
+		socksSession(client, dial)
+	}
+
+// socksSession 跑握手之后的请求阶段：CONNECT 转发或 UDP 中继。
+// 单出口端口按固定凭据认证、网关按凭据分流，走到这里就完全一样了。
+func socksSession(client net.Conn, dial dialFunc) {
 	cmd, addr, err := socksReadRequestWithCmd(client)
 	if err != nil {
 		if errors.Is(err, errCmdNotSupported) {
@@ -81,60 +86,96 @@ func serveSocks(client net.Conn, cred *SocksCred, dial func(network, addr string
 
 // socksHandshake 完成方法协商，需要认证时接着跑一轮 RFC1929。
 func socksHandshake(c net.Conn, cred *SocksCred) error {
-	head := make([]byte, 2)
-	if _, err := io.ReadFull(c, head); err != nil {
+		methods, err := socksReadMethods(c)
+	if err != nil {
 		return err
 	}
-	if head[0] != socksVer5 {
-		return errors.New("不是 socks5")
-	}
-	methods := make([]byte, int(head[1]))
-	if _, err := io.ReadFull(c, methods); err != nil {
-		return err
-	}
-
 	if cred == nil || cred.User == "" {
 		_, err := c.Write([]byte{socksVer5, authNone})
 		return err
 	}
+	if err := socksSelectUserPass(c, methods); err != nil {
+		return err
+	}
+	return socksAuth(c, cred)
+	}
+		
+		// socksReadMethods 读方法协商头，回客户端支持的认证方法列表。
+	func socksReadMethods(c net.Conn) ([]byte, error) {
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(c, head); err != nil {
+		return nil, err
+	}
+	if head[0] != socksVer5 {
+		return nil, errors.New("不是 socks5")
+	}
+	methods := make([]byte, int(head[1]))
+	if _, err := io.ReadFull(c, methods); err != nil {
+		return nil, err
+	}
+	return methods, nil
+}
 
-	// 客户端没提用户名口令就直接拒绝，不退回无认证
+// socksSelectUserPass 选定用户名口令认证。客户端没提就直接拒绝，不退回无认证。
+func socksSelectUserPass(c net.Conn, methods []byte) error {
 	if !bytes.ContainsRune(methods, rune(authUserPass)) {
 		_, _ = c.Write([]byte{socksVer5, authNoAccept})
 		return errors.New("客户端不支持用户名口令认证")
 	}
-	if _, err := c.Write([]byte{socksVer5, authUserPass}); err != nil {
+	_, err := c.Write([]byte{socksVer5, authUserPass})
+	return err
+}
+
+// socksOfferUserPass 是网关用的方法协商：一律要求用户名口令，它靠凭据分流。
+func socksOfferUserPass(c net.Conn) error {
+	methods, err := socksReadMethods(c)
+	if err != nil {
 		return err
 	}
-	return socksAuth(c, cred)
+	return socksSelectUserPass(c, methods)
 }
 
 // socksAuth 跑一轮 RFC1929 用户名/口令子协商。
 func socksAuth(c net.Conn, cred *SocksCred) error {
-	ver := make([]byte, 1)
-	if _, err := io.ReadFull(c, ver); err != nil {
+		user, pass, err := socksReadAuth(c)
+	if err != nil {
 		return err
 	}
+	if !credMatches(cred, user, pass) {
+		_ = socksAuthReply(c, false)
+		return errors.New("用户名或口令不对")
+	}
+	return socksAuthReply(c, true)
+		}
+	
+	// socksReadAuth 读一轮 RFC1929 的用户名口令，不做比对。
+	// 网关要拿它当路由键，所以读和判分开。
+		func socksReadAuth(c net.Conn) ([]byte, []byte, error) {
+	ver := make([]byte, 1)
+	if _, err := io.ReadFull(c, ver); err != nil {
+		return nil, nil, err
+	}
 	if ver[0] != authSubVer {
-		return errors.New("认证子协议版本不对")
+		return nil, nil, errors.New("认证子协议版本不对")
 	}
 	user, err := readLenPrefixed(c)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	pass, err := readLenPrefixed(c)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
+	return user, pass, nil
+}
 
-	// 恒定时间比较，避免按字节比对泄漏口令长度与前缀
-	okUser := subtle.ConstantTimeCompare(user, []byte(cred.User)) == 1
-	okPass := subtle.ConstantTimeCompare(pass, []byte(cred.Pass)) == 1
-	if !okUser || !okPass {
-		_, _ = c.Write([]byte{authSubVer, 0x01})
-		return errors.New("用户名或口令不对")
+// socksAuthReply 回认证结果。
+func socksAuthReply(c net.Conn, ok bool) error {
+	code := byte(0x01)
+	if ok {
+		code = 0x00
 	}
-	_, err = c.Write([]byte{authSubVer, 0x00})
+	_, err := c.Write([]byte{authSubVer, code})
 	return err
 }
 

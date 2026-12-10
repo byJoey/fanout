@@ -37,13 +37,21 @@ type socksSubEntry struct {
 // 把它们塞进订阅会让客户端拿到一堆连不上的条目。
 func socksSubEntries(m *Manager, host string) []socksSubEntry {
 	tunnels := m.Tunnels()
-	out := make([]socksSubEntry, 0, len(tunnels))
+		out := make([]socksSubEntry, 0, len(tunnels))
+	only, gwPort := socksMode() == socksModeOnly, gatewayPort()
 	for _, t := range tunnels {
 		t.mu.Lock()
 		status, node, port, cred := t.Status, t.Node, t.Port, t.Cred
 		t.mu.Unlock()
-		if status != "up" {
+				if status != "up" {
 			continue
+		}
+		if only {
+			// 独立模式靠用户名口令分流，免验证出口没有路由键，网关进不去
+			if cred.User == "" {
+				continue
+			}
+			port = gwPort
 		}
 		out = append(out, socksSubEntry{
 			Name: socksEntryName(node),

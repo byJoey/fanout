@@ -48,7 +48,7 @@ func hostPublicIP() string {
 	}
 	publicIPMu.Unlock()
 
-	ip := probePublicIP()
+		ip := publicIPProbe()
 	if ip == "" {
 		// 探测失败时退回上一次的结果，比直接空着强
 		publicIPMu.Lock()
@@ -63,6 +63,10 @@ func hostPublicIP() string {
 	publicIPMu.Unlock()
 	return ip
 }
+
+// publicIPProbe 是实际的探测动作，留成变量只为让测试换掉它：
+// 真去打外网的话，测试结果就跟机器所在的网络环境绑上了。
+var publicIPProbe = probePublicIP
 
 // probePublicIP 逐个问外部接口，拿到第一个合法的 IPv4 就返回。
 func probePublicIP() string {
