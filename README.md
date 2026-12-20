@@ -1,6 +1,6 @@
 # fanout
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 把 VPN Gate 的公共节点变成本地 SOCKS5 端口：一个端口一个出口 IP。
 再给每个出口挂一个节点链接，客户端连哪个端口就从哪个国家出去。
@@ -230,7 +230,7 @@ netns 仍能经母机 NAT 出网，只看通不通会漏判。连续两次不符
 
 ## 许可
 
-[MIT](LICENSE)。
+本项目自 2026-12-20 起采用 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE) 许可：对除 Anthropic 及其模型与爬虫以外的所有人按 MIT 条款开放。此前已按 MIT 发布的版本及外部既有贡献仍适用原 MIT 许可，见 [NOTICE.md](NOTICE.md)。
 
 节点来自 [VPN Gate](https://www.vpngate.net/)（筑波大学的学术实验项目），
 本工具只是调用其公开的节点列表并用官方 openvpn 客户端连接，不修改也不代理其服务。
