@@ -27,9 +27,10 @@ type Exit struct {
 	Status  string    `json:"status"`
 	Err     string    `json:"err,omitempty"`
 	Since   time.Time `json:"since"`
-	// SOCKS5 凭据：界面要能看、能复制、能改
+		// SOCKS5 凭据：界面要能看、能复制、能改
 	SocksUser string        `json:"socks_user"`
 	SocksPass string        `json:"socks_pass"`
+	SocksURL  string        `json:"socks_url"`
 	Inbounds  []ExitInbound `json:"inbounds"`
 }
 
@@ -45,7 +46,11 @@ type ExitsView struct {
 	// PanelInfo 是后端的一行说明，显示在标题旁
 	PanelInfo string `json:"panel_info"`
 	// PublicIP 是母机公网 IPv4，前端用它当 SOCKS5/分享链接的连接地址
-	PublicIP string `json:"public_ip"`
+	PublicIP    string `json:"public_ip"`
+	AllowNoAuth bool   `json:"allow_no_auth"`
+	// SocksMode/GatewayPort 是单端口模式的现状，界面据此提示连接端口
+	SocksMode   string `json:"socks_mode"`
+	GatewayPort int    `json:"socks_gateway_port"`
 	// MaxSlots 是当前生效的出口数上限，前端据此显示占用情况
 	MaxSlots int `json:"max_slots"`
 }
@@ -86,10 +91,31 @@ func invalidateInbounds() {
 	ibCache.mu.Unlock()
 }
 
+// fillSocksURLs 用解析好的连接地址补齐每个出口的 socks5 链接，面板一键复制直接用它，
+// 免得前后端各拼一遍规则对不上。
+func (v *ExitsView) fillSocksURLs(host string) {
+		for i := range v.Exits {
+		e := &v.Exits[i]
+		port := e.Port
+		// 独立模式下公网只认网关那个端口，有凭据的出口才分流得过去
+		if v.SocksMode == socksModeOnly && e.SocksUser != "" {
+			port = v.GatewayPort
+		}
+		e.SocksURL = socksURL(host, port, SocksCred{User: e.SocksUser, Pass: e.SocksPass})
+	}
+}
+
 // ExitsOf 把隧道和入站 join 成界面直接可用的形态。
 func (m *Manager) ExitsOf() ExitsView {
 	tunnels := m.Tunnels()
-	view := ExitsView{Exits: make([]Exit, 0, len(tunnels)), PublicIP: hostPublicIP(), MaxSlots: m.MaxSlots()}
+	view := ExitsView{
+		Exits:       make([]Exit, 0, len(tunnels)),
+		PublicIP:    hostPublicIP(),
+		MaxSlots:    m.MaxSlots(),
+		AllowNoAuth: allowNoAuth(),
+		SocksMode:   socksMode(),
+		GatewayPort: gatewayPort(),
+	}
 
 	// 先填后端类型：入站读取失败时界面仍要知道当前是哪种模式
 	if p, err := openPanel(); err == nil {

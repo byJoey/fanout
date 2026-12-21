@@ -26,8 +26,17 @@ type WebSettings struct {
 	// SubToken 是订阅地址里的口令。订阅要免登录才能被客户端拉取，
 	// 所以这串就是它唯一的门槛，等同于密码，不要外传。
 	SubToken string `json:"sub_token,omitempty"`
-	// MaxSlots 是最多同时运行的出口数。0 表示没配过，按命令行 -max 或默认值来。
+		// MaxSlots 是最多同时运行的出口数。0 表示没配过，按命令行 -max 或默认值来。
 	MaxSlots int `json:"max_slots,omitempty"`
+	// HostFromURL 决定分享链接里的连接地址是否直接取访问面板用的那个主机名。
+	// 母机同时有公网 IP 和内网 IP、而公网那条进不来的时候，自动探测出来的
+	// 地址客户端根本连不上，只有"你是从哪个地址点进来的"才是可用的。
+	// 指针用来区分"没配过"和"明确关掉"，nil 按关闭处理。
+	HostFromURL *bool `json:"host_from_url,omitempty"`
+	AllowNoAuth *bool `json:"allow_no_auth,omitempty"`
+	// SocksMode 是单端口模式 off|both|only，GatewayPort 是它监听的端口
+	SocksMode   string `json:"socks_mode,omitempty"`
+	GatewayPort int    `json:"socks_gateway_port,omitempty"`
 }
 
 // 出口数上限的取值范围。

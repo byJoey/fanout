@@ -33,7 +33,9 @@ type Tunnel struct {
 	Since  time.Time `json:"since"`
 	Cred   SocksCred `json:"cred"`
 
-	ns       string
+		ns string
+	// bindAddr 是 listener 当前绑的地址，单端口模式切换时据此判断要不要重绑
+	bindAddr string
 	listener net.Listener
 	ovpn     *exec.Cmd
 	mu       sync.Mutex
@@ -367,10 +369,11 @@ func (t *Tunnel) startOpenVPN(dir string) error {
 func (t *Tunnel) serve() error {
 	// 端口要尽量保持不变，否则用户已经分发出去的客户端配置会失效。
 	// 进程刚重启时旧监听可能还在 TIME_WAIT，这里给几秒重试窗口。
+		addr := socksBindAddr()
 	var ln net.Listener
 	var err error
 	for i := 0; i < 6; i++ {
-		ln, err = net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", t.Port))
+		ln, err = net.Listen("tcp", fmt.Sprintf("%s:%d", addr, t.Port))
 		if err == nil {
 			break
 		}
@@ -382,7 +385,7 @@ func (t *Tunnel) serve() error {
 		if perr != nil {
 			return fmt.Errorf("监听 %d 失败且无备用端口: %w", t.Port, err)
 		}
-		ln, err = net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
+		ln, err = net.Listen("tcp", fmt.Sprintf("%s:%d", addr, port))
 		if err != nil {
 			return fmt.Errorf("监听 %d 失败: %w", port, err)
 		}
@@ -390,21 +393,25 @@ func (t *Tunnel) serve() error {
 		t.Port = port
 		t.mu.Unlock()
 	}
-	t.listener = ln
-	dial := dialerInNetns(t.nsName())
-
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			// 每次连接现取凭据：改口令后不必重建监听，新连接立刻按新凭据校验
-			cred := t.credential()
-			go serveSocks(conn, &cred, dial)
-		}
-	}()
+	t.mu.Lock()
+	t.listener, t.bindAddr = ln, addr
+	t.mu.Unlock()
+	go t.acceptLoop(ln, dialerInNetns(t.nsName()))
 	return nil
+}
+
+// acceptLoop收连接并交给 SOCKS5 协议处理，监听关掉时自然退出。
+			// 改端口时会换一个 ln 再起一轮，所以 ln 走参数而不是读 t.listener。
+				func (t *Tunnel) acceptLoop(ln net.Listener, dial func(network, addr string) (net.Conn, error)) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		// 每次连接现取凭据：改口令后不必重建监听，新连接立刻按新凭据校验
+		cred := t.credential()
+		go serveSocks(conn, &cred, dial)
+	}
 }
 
 // credential 取一份凭据副本，避免读写并发。

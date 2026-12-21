@@ -18,8 +18,10 @@ type persistedTunnel struct {
 	Country     string `json:"country"`
 	Config      string `json:"config"`
 	// SOCKS5 凭据要存盘：用户已经把它分发给客户端了，重启后变掉等于全断
-	SocksUser string `json:"socks_user,omitempty"`
+		SocksUser string `json:"socks_user,omitempty"`
 	SocksPass string `json:"socks_pass,omitempty"`
+	// NoAuth 表示这条出口是用户主动切成免验证的，凭据为空不是数据损坏
+	NoAuth bool `json:"socks_noauth,omitempty"`
 	// PrevHost 非空表示上次换节点只做了一半：隧道已经指向新节点，
 	// 但入站还绑在这个旧节点上。恢复时照着它把入站接回来。
 	PrevHost string `json:"prev_host,omitempty"`
@@ -47,8 +49,9 @@ func (m *Manager) saveState() error {
 			CountryCode: t.Node.CountryCode,
 			Country:     t.Node.Country,
 			Config:      t.Node.Config,
-			SocksUser:   t.Cred.User,
+						SocksUser:   t.Cred.User,
 			SocksPass:   t.Cred.Pass,
+			NoAuth:      t.Cred.User == "" && t.Cred.Pass == "",
 			PrevHost:    t.prevHostOf(),
 		})
 	}
@@ -97,14 +100,9 @@ func (m *Manager) restoreState() (int, error) {
 			}
 		}
 		node.Config = p.Config
-		// 从旧版本升上来的状态文件没有凭据字段，补一套新的
-		cred := SocksCred{User: p.SocksUser, Pass: p.SocksPass}
-		if cred.User == "" || cred.Pass == "" {
-			gen, err := newSocksCred()
-			if err != nil {
-				return 0, fmt.Errorf("生成 SOCKS5 凭据失败: %w", err)
-			}
-			cred = gen
+				cred, err := credFromPersisted(p)
+		if err != nil {
+			return 0, err
 		}
 		t := &Tunnel{
 			Slot:   p.Slot,

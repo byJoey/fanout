@@ -390,7 +390,12 @@ textarea:focus{outline:none;border-color:var(--accent)}
       </button>
     </div>
     <div class="body">
-      <div class="share" id="crurl"></div>
+            <div class="share" id="crurl"></div>
+            <label class="chk" id="crnoauthrow" hidden><input type="checkbox" id="crnoauth"> 免验证（不要用户名和口令）</label>
+      <div class="credrow">
+        <label class="ef"><span>本地端口</span>
+          <input id="crport" type="number" min="1" max="65535" spellcheck="false"></label>
+      </div>
       <div class="credrow">
         <label class="ef"><span>用户名</span>
           <input id="cruser" type="text" spellcheck="false"></label>
@@ -491,7 +496,25 @@ textarea:focus{outline:none;border-color:var(--accent)}
 
       <label class="f" style="margin-top:16px"><span>最多出口数</span>
         <input id="setMax" type="text" inputmode="numeric" spellcheck="false"></label>
-      <div class="hint">可设为 1 到 200，保存后立即生效。已经运行的出口会继续运行。</div>
+            <div class="hint">可设为 1 到 200，保存后立即生效。已经运行的出口会继续运行。</div>
+
+      <label class="chk" style="margin-top:16px"><input type="checkbox" id="setHostURL"> 网址作为 socks 连接 ip（实验性功能）</label>
+            <div class="hint">分享链接里的地址直接取你访问这个面板用的网址，不再用自动探测的公网 IP。内网机器"有公网 IP 但公网进不来"时用得上；注意公网客户端这时拿到的可能是内网地址。</div>
+
+      <label class="chk" style="margin-top:16px"><input type="checkbox" id="setNoAuth"> 允许无验证出口</label>
+            <div class="hint">打开后才能在凭据弹窗里把单个出口切成不要用户名口令。端口对公网敞开，没口令等于谁扫到谁就能用你这条家宽，除非来源已被防火墙锁死否则别开。关掉它会给所有免验证的出口自动补回随机凭据。</div>
+
+      <div class="setrow" style="margin-top:16px">
+        <label class="f" style="margin:0"><span>单端口模式</span>
+          <select id="setSocksMode">
+            <option value="off">关闭</option>
+            <option value="both">共存</option>
+            <option value="only">独立开启</option>
+          </select></label>
+        <label class="f" style="margin:0"><span>单端口监听端口</span>
+          <input id="setGwPort" type="text" inputmode="numeric" spellcheck="false"></label>
+      </div>
+      <div class="hint">共存：各出口自己的端口照旧，另外再开一个总入口，按出口的用户名口令分流。独立开启：公网只留这一个端口，各出口的端口收回本机。免验证的出口没有用户名，走不了总入口。</div>
 
       <div class="setrow">
         <label class="f" style="margin:0"><span>监听端口</span>
@@ -629,8 +652,10 @@ function renderExits(){
       +   '<span class="ip">' + esc(label) + '</span>'
       +   '<span class="meta">' + place + ' · ' + esc(e.host) + '</span>'
       +   '<span class="chips">' + chips + '</span>'
-      +   '<span class="socks"><button data-cred="' + e.slot + '" title="SOCKS5 访问凭据">'
-      +     ICON.lock + ':' + e.port + '</button></span>'
+            +   '<span class="socks"><button data-cred="' + e.slot + '" title="SOCKS5 访问凭据">'
+      +     ICON.lock + ':' + e.port + '</button>'
+      +     '<button class="icon" data-copy="' + esc(e.socks_url || '') + '" title="复制 socks5 链接">'
+      +     ICON.copy + '</button></span>'
       +   '<span class="acts">'
       +     '<button class="icon" data-swap="' + e.slot + '" title="换一个节点">' + ICON.redo + '</button>'
       +     '<button class="icon" data-stop="' + e.slot + '" title="停止这个出口">' + ICON.stop + '</button>'
@@ -1179,17 +1204,33 @@ function openCred(slot){
   if(!e){ toast('这个出口不在了', true); return; }
   curCred = {slot: slot, port: e.port, host: credHost(e)};
   $('#crtitle').textContent = (e.country || e.region) + ' · :' + e.port;
-  $('#cruser').value = e.socks_user || '';
+  $('#crport').value = e.port;
+    $('#cruser').value = e.socks_user || '';
   $('#crpass').value = e.socks_pass || '';
-  refreshCredURL();
+  // 已经免验证的出口即使总开关后来关了也要显示，用户才看得到并能切回来
+  const noAuth = !e.socks_user;
+  $('#crnoauthrow').hidden = !view.allow_no_auth && !noAuth;
+  $('#crnoauth').checked = noAuth;
+  applyCredNoAuth();
   openModal('credbox');
 }
 
 function refreshCredURL(){
   if(!curCred) return;
+  const off = $('#crnoauth').checked;
   $('#crurl').textContent = socksURL(curCred.host, curCred.port,
-    $('#cruser').value.trim(), $('#crpass').value.trim());
+    off ? '' : $('#cruser').value.trim(), off ? '' : $('#crpass').value.trim());
 }
+
+// 切免验证时把两个输入框灰掉：留着能改只会让人以为填了也算
+function applyCredNoAuth(){
+  const off = $('#crnoauth').checked;
+  $('#cruser').disabled = off;
+  $('#crpass').disabled = off;
+  $('#crrand').disabled = off;
+  refreshCredURL();
+}
+$('#crnoauth').onchange = applyCredNoAuth;
 $('#cruser').oninput = refreshCredURL;
 $('#crpass').oninput = refreshCredURL;
 
@@ -1207,13 +1248,23 @@ $('#crcopy').onclick = () => { copy($('#crurl').textContent); };
 
 $('#crsave').onclick = async e => {
   if(!curCred) return;
-  const btn = e.target; btn.disabled = true;
+    const btn = e.target; btn.disabled = true;
+  const noAuth = $('#crnoauth').checked;
   const q = new URLSearchParams({
     slot: curCred.slot,
-    user: $('#cruser').value.trim(),
-    pass: $('#crpass').value.trim(),
+    user: noAuth ? '' : $('#cruser').value.trim(),
+    pass: noAuth ? '' : $('#crpass').value.trim(),
+    noauth: noAuth ? '1' : '0',
   });
   try{
+    // 端口先换：换不上就整个放弃，凭据不动，免得两边对不上
+    const port = Number($('#crport').value);
+    if(port && port !== curCred.port){
+      const p = await api('/api/port?' + new URLSearchParams({slot: curCred.slot, port: port}), {method:'POST'});
+      curCred.port = p.port;
+      $('#crport').value = p.port;
+      $('#crtitle').textContent = $('#crtitle').textContent.replace(/:\d+$/, ':' + p.port);
+    }
     const r = await api('/api/cred?' + q, {method:'POST'});
     $('#cruser').value = r.user;
     $('#crpass').value = r.pass;
@@ -1310,6 +1361,10 @@ $('#settingsBtn').onclick = async () => {
     $('#setListen').value = s.listen_addr || '0.0.0.0';
     $('#setResi').checked = s.residential_only !== false;
     $('#setMax').value = s.max_slots || '';
+    $('#setHostURL').checked = s.host_from_url === true;
+    $('#setNoAuth').checked = s.allow_no_auth === true;
+    $('#setSocksMode').value = s.socks_mode || 'off';
+    $('#setGwPort').value = s.socks_gateway_port || '';
     $('#setPathHint').textContent = '界面挂在这个路径下，扫端口的探不到。只能用字母数字和 - _。';
     $('#updCur').textContent = s.version || '-';
     $('#updLatest').textContent = '';
@@ -1391,6 +1446,11 @@ $('#setSave').onclick = async e => {
   if(port) body.port = port;
   body.listen_addr = $('#setListen').value;
   body.residential_only = $('#setResi').checked;
+  body.host_from_url = $('#setHostURL').checked;
+  body.allow_no_auth = $('#setNoAuth').checked;
+  body.socks_mode = $('#setSocksMode').value;
+  const gwPort = parseInt($('#setGwPort').value.trim(), 10);
+  if(gwPort) body.socks_gateway_port = gwPort;
   if(maxChanged) body.max_slots = maxSlots;
 
   const portChanged = curSettings && (port !== curSettings.port
